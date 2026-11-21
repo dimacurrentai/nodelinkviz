@@ -57,6 +57,12 @@ The result's origin is the top-left corner of the drawing. Each card has `x`, `y
 }
 ```
 
+## Tests
+
+```bash
+cargo test
+```
+
 ## License
 
 [MIT](LICENSE)
