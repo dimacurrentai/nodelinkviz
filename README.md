@@ -2,7 +2,7 @@
 
 Layered orthogonal layout for node-link diagrams, in Rust, with a WebAssembly build for the browser.
 
-You give it cards, each with an id and a size, and arrows from one card to another. It returns where each card goes and the path of each arrow: horizontal and vertical runs joined by quarter-circle bends. Drawing the result is up to the caller.
+You give it cards, each with an id and a size, and arrows from one card to another. It returns where each card goes and the path of each arrow: horizontal and vertical runs joined by quarter-circle bends. Drawing the result is up to the caller; [`demo/`](demo) is a browser page that does it.
 
 ## The layout
 
@@ -75,6 +75,22 @@ import init, { layoutJson } from "./pkg/nodelinkviz.js";
 await init();
 const laid = JSON.parse(layoutJson(JSON.stringify(spec)));
 ```
+
+## Demo
+
+```bash
+./demo/build.sh
+python3 -m http.server -d demo 8731   # then open http://127.0.0.1:8731/
+```
+
+`demo/build.sh` writes two files to `demo/pkg`: `nodelinkviz.wasm`, the layout, and `nodelinkviz.js`, its loader. They are all another page needs to call `layoutJson`; `demo/caller.js` shows how to draw the result. The build uses `target/tools/bin/wasm-bindgen` when it exists, and `wasm-bindgen` from `PATH` otherwise.
+
+The page measures each title, asks for the layout, and draws it as SVG. It keeps each layout in `localStorage`, so the same diagram opens without laying it out again.
+
+- Drag the empty pane to pan. **−** and **+** zoom around the middle, and a trackpad pinch or Ctrl/⌘ with the wheel zooms around the pointer. **fit** fits the drawing to the pane, and it stays fitted through resizes.
+- **→ LR** / **↓ TB** switches the direction, and the page remembers it.
+- In full screen, two fingers or the wheel pan the drawing, and Shift turns a vertical wheel sideways.
+- Hovering a card or an arrow lights what it touches and dims the rest.
 
 ## Tests
 

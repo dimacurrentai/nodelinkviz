@@ -1,0 +1,186 @@
+:root {
+  color-scheme: dark;
+  --bg: #0e141d;
+  --card: #172232;
+  --ink: #eef3f8;
+  --muted: #93a0b5;
+  --wire: #7f8da3;
+  --hot: #f5f8ff;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, #1a2740 0%, transparent 60%),
+    var(--bg);
+  color: var(--ink);
+  font: 15px/1.4 ui-sans-serif, system-ui, sans-serif;
+}
+
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 36px 24px 64px;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+header p {
+  margin: 6px 0 22px;
+  color: var(--muted);
+}
+
+#stage {
+  position: relative;
+  height: min(680px, calc(100vh - 170px));
+  min-height: 440px;
+  border: 1px solid #3a4e68;
+  border-radius: 18px;
+  background: #101822;
+  overflow: hidden;
+}
+
+#canvas {
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+#canvas.panning { cursor: grabbing; }
+
+#canvas svg {
+  display: block;
+  transform-origin: 0 0;
+  overflow: visible;
+}
+
+.zoom {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  display: flex;
+  gap: 6px;
+}
+
+.zoom button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid #2c3c52;
+  border-radius: 8px;
+  background: #172232;
+  color: var(--ink);
+  font: 600 18px/1 ui-sans-serif, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.zoom button.fit {
+  width: auto;
+  padding: 0 10px;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+}
+
+.zoom button.full {
+  display: grid;
+  place-items: center;
+}
+
+.zoom button.full svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.zoom button:hover { border-color: #7f8da3; }
+
+#stage:fullscreen {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: none;
+  border-radius: 0;
+}
+
+.wire {
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: stroke 140ms ease;
+}
+
+.wire-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+#stage[data-hot] .wire:not(.on):not(.near) { stroke: #3e4c60; }
+#stage[data-hot] .wire.on { stroke: var(--hot); }
+
+.tip {
+  fill: var(--wire);
+  stroke: none;
+  pointer-events: none;
+  transition: fill 140ms ease;
+}
+
+#stage[data-hot] .tip:not(.on):not(.near) { fill: #3e4c60; }
+#stage[data-hot] .tip.on { fill: var(--hot); }
+
+.tag { pointer-events: none; }
+
+.tag rect {
+  fill: #101822;
+  stroke: #2c3c52;
+  stroke-width: 1;
+}
+
+.tag text {
+  fill: #d5deea;
+  font: 600 11px ui-sans-serif, system-ui, sans-serif;
+}
+
+#stage[data-hot] .tag:not(.on) text { fill: #7e8c9e; }
+#stage[data-hot] .tag.on text { fill: var(--hot); }
+
+.card { cursor: pointer; }
+
+.card rect {
+  fill: var(--card);
+  stroke: var(--tint);
+  stroke-width: 1.6;
+  transition: fill 140ms ease, stroke 140ms ease;
+}
+
+#stage[data-hot] .card:not(.on):not(.touch) rect {
+  fill: #101820;
+  stroke: color-mix(in srgb, var(--tint) 40%, #0c1218);
+}
+
+.card text {
+  fill: var(--ink);
+  font: 600 15px ui-sans-serif, system-ui, sans-serif;
+  pointer-events: none;
+  transition: fill 140ms ease;
+}
+
+#stage[data-hot] .card:not(.on):not(.touch) text { fill: #7e8c9e; }
+
+#stage .error { color: #f0a8a8; }
