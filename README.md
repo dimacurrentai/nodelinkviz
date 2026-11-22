@@ -92,6 +92,8 @@ The page measures each title, asks for the layout, and draws it as SVG. It keeps
 - In full screen, two fingers or the wheel pan the drawing, and Shift turns a vertical wheel sideways.
 - Hovering a card or an arrow lights what it touches and dims the rest.
 
+`./demo/standalone.sh` packs the same page into one file, `demo/nodelinkviz.html`, with the stylesheet, scripts, and Wasm inlined. It opens from disk without a server. The packer expects `demo/caller.js` to start with `import init, { layoutJson } from "./pkg/nodelinkviz.js";` and to call `await init();`, and it stops without writing if either line changes.
+
 ## Tests
 
 ```bash

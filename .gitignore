@@ -1,4 +1,5 @@
 /target
 /pkg
 /demo/pkg
+/demo/nodelinkviz.html
 .DS_Store
