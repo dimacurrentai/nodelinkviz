@@ -1,6 +1,8 @@
 //! Layered orthogonal layout for node-link diagrams.
 //!
 //! This is a Rust library. [`layout`] places the cards and routes the wires.
+//! The `wasm` feature compiles that same function to WebAssembly as
+//! `layoutJson`, so a browser does not carry a second copy of the algorithm.
 //!
 //! Cards are rounded rectangles. Wires run on horizontal and vertical lines
 //! joined by quarter-circle arcs. The steps are the published ones: break
@@ -21,6 +23,9 @@
 
 mod arrange;
 mod route;
+
+#[cfg(feature = "wasm")]
+mod wasm;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -360,7 +365,8 @@ fn proper_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> b
 ///
 /// Nodes and edges use `id`, `width`, `height`, `source`, and `target`.
 /// Options use `nodeGap`, `laneGap`, `edgeGap`, `nodeRadius`, `bendRadius`,
-/// `sweeps`, and `direction` (`"LR"`, `"TB"`, `"RL"`, or `"BT"`). Missing options keep their defaults.
+/// `sweeps`, and `direction` (`"LR"`, `"TB"`, `"RL"`, or `"BT"`). Missing options keep their defaults. The `wasm` feature exports
+/// this function to the browser.
 pub fn layout_json(spec: &str) -> Result<String, Error> {
     let spec: Spec = serde_json::from_str(spec).map_err(|err| Error::Spec(err.to_string()))?;
     let laid = layout(&spec.nodes, &spec.edges, &spec.options)?;

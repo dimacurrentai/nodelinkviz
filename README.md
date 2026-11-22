@@ -1,6 +1,6 @@
 # nodelinkviz
 
-Layered orthogonal layout for node-link diagrams, in Rust.
+Layered orthogonal layout for node-link diagrams, in Rust, with a WebAssembly build for the browser.
 
 You give it cards, each with an id and a size, and arrows from one card to another. It returns where each card goes and the path of each arrow: horizontal and vertical runs joined by quarter-circle bends. Drawing the result is up to the caller.
 
@@ -55,6 +55,25 @@ The result's origin is the top-left corner of the drawing. Each card has `x`, `y
   "edges": [{ "id": "ab", "source": "a", "target": "b" }],
   "options": { "laneGap": 60, "direction": "TB" }
 }
+```
+
+## WebAssembly
+
+The `wasm` feature exports `layout_json` to JavaScript as `layoutJson`. The crate pins `wasm-bindgen` 0.2.130, and the CLI must be the same version:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --root target/tools
+cargo build --release --target wasm32-unknown-unknown --features wasm
+target/tools/bin/wasm-bindgen --target web --out-dir pkg \
+  target/wasm32-unknown-unknown/release/nodelinkviz.wasm
+```
+
+```js
+import init, { layoutJson } from "./pkg/nodelinkviz.js";
+
+await init();
+const laid = JSON.parse(layoutJson(JSON.stringify(spec)));
 ```
 
 ## Tests
