@@ -94,6 +94,10 @@ The page measures each title, asks for the layout, and draws it as SVG. It keeps
 
 `./demo/standalone.sh` packs the same page into one file, `demo/nodelinkviz.html`, with the stylesheet, scripts, and Wasm inlined. It opens from disk without a server. The packer expects `demo/caller.js` to start with `import init, { layoutJson } from "./pkg/nodelinkviz.js";` and to call `await init();`, and it stops without writing if either line changes.
 
+## Downloads
+
+[GitHub Actions](.github/workflows/build.yml) checks formatting, runs Clippy and the tests, and builds `nodelinkviz.wasm`, `nodelinkviz.js`, and `nodelinkviz.html` on every push to `main` and every pull request. Each run keeps them as the `nodelinkviz` artifact. A tag that starts with `v` also publishes them as a release, so the newest files are at `https://github.com/dimacurrentai/nodelinkviz/releases/latest/download/<file>`.
+
 ## Tests
 
 ```bash
