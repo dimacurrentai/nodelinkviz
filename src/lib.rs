@@ -30,6 +30,7 @@ mod wasm;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 
 /// A card to place. `width` and `height` are in the same units as the gaps.
@@ -68,6 +69,11 @@ pub struct Options {
     /// Which way the lanes run. With `TB` the lanes are rows: `lane_gap` is the
     /// space between rows and `node_gap` the space between cards in a row.
     pub direction: Direction,
+    /// On a chart of at most 40 cards, also try other orders of the cards in
+    /// each lane, and other gaps for the wires that pass through a lane, and
+    /// keep the drawing with the fewest crossings. Off keeps the barycenter
+    /// order.
+    pub search: bool,
 }
 
 /// Which way the arrows flow, as Graphviz `rankdir` names it.
@@ -98,6 +104,7 @@ impl Default for Options {
             bend_radius: 14.0,
             sweeps: 4,
             direction: Direction::LeftRight,
+            search: true,
         }
     }
 }
@@ -212,10 +219,13 @@ pub fn layout(nodes: &[Node], edges: &[Edge], options: &Options) -> Result<Layou
             edges: Vec::new(),
         });
     }
-    // Two placements: lanes stacked on their middles, and each card moved onto
-    // the middle card it points at, which fans a tree out from its root. The
-    // one whose wires cross less wins, then the one with less wire. A tie
-    // keeps the stacked lanes.
+    // Two placements of the barycenter order: lanes stacked on their middles,
+    // and each card moved onto the middle card it points at, which fans a tree
+    // out from its root. A small chart then tries other orders of each lane
+    // and other gaps for the wires that pass through a lane. The drawing whose
+    // wires cross less wins, then the one with less wire. A tie keeps the
+    // plan tried first, so the stacked barycenter lanes win when nothing beats
+    // them.
     // A column layout is drawn once. Rows are that layout turned on its side:
     // each card's width and height swap going in, and x and y swap coming out.
     let sideways = matches!(
@@ -236,18 +246,26 @@ pub fn layout(nodes: &[Node], edges: &[Edge], options: &Options) -> Result<Layou
     } else {
         nodes
     };
-    let mut best: Option<((usize, f64), Layout)> = None;
+    let graph = arrange::build(nodes, &ends, options);
+    let order: Vec<Vec<usize>> = arrange::barycenter(&graph, options.sweeps)
+        .into_iter()
+        .map(|lane| {
+            lane.into_iter()
+                .filter(|&vertex| !graph.is_spacer(vertex))
+                .collect()
+        })
+        .collect();
+    let mut search = Search::new(nodes, edges, &graph, options);
+    let free = vec![None; graph.vertices.len()];
     for balanced in [false, true] {
-        let laid = place_and_route(nodes, edges, &ends, options, balanced);
-        let score = (crossings(&laid), wire_length(&laid));
-        let better = best.as_ref().is_none_or(|(kept, _)| {
-            score.0 < kept.0 || (score.0 == kept.0 && score.1 < kept.1 - 1e-6)
+        search.try_plan(Plan {
+            lanes: order.clone(),
+            gaps: free.clone(),
+            balanced,
         });
-        if better {
-            best = Some((score, laid));
-        }
     }
-    let (_, mut laid) = best.expect("two placements");
+    search.explore();
+    let mut laid = search.into_best();
     match options.direction {
         Direction::LeftRight => {}
         Direction::TopBottom => transpose(&mut laid),
@@ -261,16 +279,348 @@ pub fn layout(nodes: &[Node], edges: &[Edge], options: &Options) -> Result<Layou
     Ok(laid)
 }
 
+/// One way to arrange the lanes: each lane's cards from the top, the gap each
+/// spacer takes (`None` for the gap nearest its target), and whether cards
+/// move onto the middle card they point at.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Plan {
+    lanes: Vec<Vec<usize>>,
+    gaps: Vec<Option<usize>>,
+    balanced: bool,
+}
+
+/// How good a drawing is, compared in this order: wires through cards, then
+/// crossings, then bends, then wire length. Less is better.
+struct Score {
+    through_cards: usize,
+    crossings: usize,
+    bends: usize,
+    length: f64,
+}
+
+impl Score {
+    fn of(laid: &Layout) -> Self {
+        Score {
+            through_cards: through_cards(laid),
+            crossings: crossings(laid),
+            bends: laid
+                .edges
+                .iter()
+                .flat_map(|edge| &edge.segments)
+                .filter(|segment| matches!(segment, Segment::Arc { .. }))
+                .count(),
+            length: wire_length(laid),
+        }
+    }
+
+    fn beats(&self, other: &Score) -> bool {
+        let counts = (self.through_cards, self.crossings, self.bends);
+        let others = (other.through_cards, other.crossings, other.bends);
+        counts < others || (counts == others && self.length < other.length - 1e-6)
+    }
+}
+
+/// How many wire pieces run through a card. A straight piece is tested whole.
+/// A quarter circle is tested at points along it.
+fn through_cards(laid: &Layout) -> usize {
+    let inset = 0.01;
+    let inside = |x: f64, y: f64| {
+        laid.nodes.iter().any(|card| {
+            x > card.x + inset
+                && x < card.x + card.width - inset
+                && y > card.y + inset
+                && y < card.y + card.height - inset
+        })
+    };
+    let mut count = 0;
+    for edge in &laid.edges {
+        for pair in edge.segments.windows(2) {
+            let (ax, ay) = segment_end(&pair[0]);
+            let hits = match pair[1] {
+                Segment::Line { x: bx, y: by } => laid.nodes.iter().any(|card| {
+                    ax.max(bx) > card.x + inset
+                        && ax.min(bx) < card.x + card.width - inset
+                        && ay.max(by) > card.y + inset
+                        && ay.min(by) < card.y + card.height - inset
+                }),
+                Segment::Arc {
+                    x,
+                    y,
+                    cx,
+                    cy,
+                    radius,
+                    clockwise,
+                } => {
+                    let from = (ay - cy).atan2(ax - cx);
+                    let mut sweep = (y - cy).atan2(x - cx) - from;
+                    if clockwise && sweep < 0.0 {
+                        sweep += std::f64::consts::TAU;
+                    } else if !clockwise && sweep > 0.0 {
+                        sweep -= std::f64::consts::TAU;
+                    }
+                    (0..=8).any(|step| {
+                        let angle = from + sweep * step as f64 / 8.0;
+                        inside(cx + radius * angle.cos(), cy + radius * angle.sin())
+                    })
+                }
+            };
+            if hits {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// The best drawing among the plans tried, by [`Score`]. The first plan tried
+/// wins a tie.
+struct Search<'a> {
+    nodes: &'a [Node],
+    edges: &'a [Edge],
+    graph: &'a arrange::Graph,
+    options: &'a Options,
+    tried: HashSet<Plan>,
+    budget: usize,
+    best: Option<(Score, Layout, Plan)>,
+}
+
+/// A chart with more cards than this keeps the two barycenter plans.
+const SEARCH_CARDS: usize = 40;
+
+/// Laying out and routing one plan costs about the square of the number of
+/// cards, spacers, and links. The search may spend this much in all, and
+/// tries at most `SEARCH_PLANS` plans.
+const SEARCH_WORK: usize = 2_500_000;
+const SEARCH_PLANS: usize = 500;
+
+impl<'a> Search<'a> {
+    fn new(
+        nodes: &'a [Node],
+        edges: &'a [Edge],
+        graph: &'a arrange::Graph,
+        options: &'a Options,
+    ) -> Self {
+        let size = graph.vertices.len() + graph.links.len() + edges.len() + 1;
+        Search {
+            nodes,
+            edges,
+            graph,
+            options,
+            tried: HashSet::new(),
+            budget: (SEARCH_WORK / (size * size)).min(SEARCH_PLANS),
+            best: None,
+        }
+    }
+
+    /// Lay out `plan` and keep it if it beats the best so far. Returns whether
+    /// it did.
+    fn try_plan(&mut self, plan: Plan) -> bool {
+        if self.tried.contains(&plan) {
+            return false;
+        }
+        self.tried.insert(plan.clone());
+        self.budget = self.budget.saturating_sub(1);
+        let (laid, seated) =
+            place_and_route(self.nodes, self.edges, self.graph, &plan, self.options);
+        let score = Score::of(&laid);
+        let better = self
+            .best
+            .as_ref()
+            .is_none_or(|(kept, _, _)| score.beats(kept));
+        if better {
+            // Later plans start from the gaps the spacers really took.
+            let plan = Plan {
+                gaps: seated,
+                ..plan
+            };
+            self.best = Some((score, laid, plan));
+        }
+        better
+    }
+
+    /// On a small chart, try other orders of the cards in each lane and other
+    /// gaps for the spacers: every combination when there are few enough,
+    /// otherwise single swaps and moves from the best plan until none helps.
+    fn explore(&mut self) {
+        if !self.options.search || self.graph.real.len() > SEARCH_CARDS || self.best.is_none() {
+            return;
+        }
+        let start = self.best.as_ref().expect("a plan").2.clone();
+        let spacers: Vec<Vec<usize>> = (0..self.graph.layer_count())
+            .map(|layer| {
+                (0..self.graph.vertices.len())
+                    .filter(|&vertex| {
+                        self.graph.is_spacer(vertex) && self.graph.vertices[vertex].layer == layer
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut combinations = 2usize;
+        for (lane, members) in start.lanes.iter().enumerate() {
+            let cards = members.len();
+            let orders = (1..=cards).fold(1usize, |product, k| product.saturating_mul(k));
+            let seats = (cards + 1).saturating_pow(spacers[lane].len() as u32);
+            combinations = combinations.saturating_mul(orders.saturating_mul(seats));
+        }
+        if combinations <= self.budget {
+            self.every_plan(&start, &spacers);
+        } else {
+            self.climb(start, &spacers);
+        }
+    }
+
+    fn every_plan(&mut self, start: &Plan, spacers: &[Vec<usize>]) {
+        // Each lane's choices: an order of its cards, and a gap per spacer.
+        let choices: Vec<Vec<(Vec<usize>, Vec<usize>)>> = start
+            .lanes
+            .iter()
+            .enumerate()
+            .map(|(lane, members)| {
+                let mut found = Vec::new();
+                for cards in permutations(members) {
+                    for seats in seatings(spacers[lane].len(), members.len() + 1) {
+                        found.push((cards.clone(), seats));
+                    }
+                }
+                found
+            })
+            .collect();
+        let mut pick = vec![0usize; choices.len()];
+        loop {
+            let mut plan = start.clone();
+            for (lane, &chosen) in pick.iter().enumerate() {
+                let (cards, seats) = &choices[lane][chosen];
+                plan.lanes[lane] = cards.clone();
+                for (&spacer, &seat) in spacers[lane].iter().zip(seats) {
+                    plan.gaps[spacer] = Some(seat);
+                }
+            }
+            for balanced in [false, true] {
+                self.try_plan(Plan {
+                    balanced,
+                    ..plan.clone()
+                });
+            }
+            let mut lane = 0;
+            while lane < pick.len() {
+                pick[lane] += 1;
+                if pick[lane] < choices[lane].len() {
+                    break;
+                }
+                pick[lane] = 0;
+                lane += 1;
+            }
+            if lane == pick.len() {
+                return;
+            }
+        }
+    }
+
+    fn climb(&mut self, start: Plan, spacers: &[Vec<usize>]) {
+        let mut current = start;
+        loop {
+            let mut moves = vec![Plan {
+                balanced: !current.balanced,
+                ..current.clone()
+            }];
+            for (lane, members) in current.lanes.iter().enumerate() {
+                for at in 1..members.len() {
+                    let mut plan = current.clone();
+                    plan.lanes[lane].swap(at - 1, at);
+                    moves.push(plan);
+                }
+                for &spacer in &spacers[lane] {
+                    for seat in 0..=members.len() {
+                        if current.gaps[spacer] != Some(seat) {
+                            let mut plan = current.clone();
+                            plan.gaps[spacer] = Some(seat);
+                            moves.push(plan);
+                        }
+                    }
+                }
+            }
+            let mut improved = false;
+            for plan in moves {
+                if self.budget == 0 {
+                    return;
+                }
+                if self.try_plan(plan) {
+                    current = self.best.as_ref().expect("a plan").2.clone();
+                    improved = true;
+                    break;
+                }
+            }
+            if !improved {
+                return;
+            }
+        }
+    }
+
+    fn into_best(self) -> Layout {
+        self.best.expect("at least one plan").1
+    }
+}
+
+fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut found = Vec::new();
+    for (at, &first) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(at);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, first);
+            found.push(tail);
+        }
+    }
+    found
+}
+
+/// Every way to give `count` spacers one of `gaps` gaps each.
+fn seatings(count: usize, gaps: usize) -> Vec<Vec<usize>> {
+    let mut found = vec![Vec::new()];
+    for _ in 0..count {
+        found = found
+            .into_iter()
+            .flat_map(|seats: Vec<usize>| {
+                (0..gaps).map(move |gap| {
+                    let mut next = seats.clone();
+                    next.push(gap);
+                    next
+                })
+            })
+            .collect();
+    }
+    found
+}
+
 fn place_and_route(
     nodes: &[Node],
     edges: &[Edge],
-    ends: &[(usize, usize)],
+    graph: &arrange::Graph,
+    plan: &Plan,
     options: &Options,
-    balanced: bool,
-) -> Layout {
-    let mut drawing = arrange::arrange(nodes, ends, options, balanced);
+) -> (Layout, Vec<Option<usize>>) {
+    let mut drawing = arrange::arrange(graph, &plan.lanes, &plan.gaps, options, plan.balanced);
     let polylines = route::route(&mut drawing, options);
-    Layout {
+    // The gap each spacer ended in: how many cards of its lane sit above it.
+    let seated = drawing
+        .vertices
+        .iter()
+        .map(|vertex| {
+            vertex.node.is_none().then(|| {
+                drawing
+                    .vertices
+                    .iter()
+                    .filter(|card| {
+                        card.node.is_some() && card.layer == vertex.layer && card.y < vertex.y
+                    })
+                    .count()
+            })
+        })
+        .collect();
+    let laid = Layout {
         width: 0.0,
         height: 0.0,
         nodes: drawing
@@ -296,25 +646,53 @@ fn place_and_route(
                 segments: polylines[index].clone(),
             })
             .collect(),
-    }
+    };
+    (laid, seated)
 }
 
-/// Places where two different wires cross. Each straight run and the chord of
-/// each arc counts as one piece; pieces that only touch do not count.
+/// How many times the wires cross.
+///
+/// Two straight pieces that cut each other count once. A wire that passes
+/// through another wire's bend counts too: the bend's end lies on the passing
+/// piece, and the bending wire comes from one side of it and leaves on the
+/// other. A wire that only runs along another, as on a shared spine, does not.
 fn crossings(laid: &Layout) -> usize {
-    type Piece = (usize, (f64, f64), (f64, f64));
-    let mut pieces: Vec<Piece> = Vec::new();
-    for (index, edge) in laid.edges.iter().enumerate() {
-        for pair in edge.segments.windows(2) {
-            pieces.push((index, segment_end(&pair[0]), segment_end(&pair[1])));
-        }
-    }
+    let wires: Vec<Vec<(f64, f64)>> = laid
+        .edges
+        .iter()
+        .map(|edge| edge.segments.iter().map(segment_end).collect())
+        .collect();
+    // (wire, index of the piece's first point)
+    let pieces: Vec<(usize, usize)> = wires
+        .iter()
+        .enumerate()
+        .flat_map(|(wire, points)| (0..points.len().saturating_sub(1)).map(move |at| (wire, at)))
+        .collect();
+    let ends = |&(wire, at): &(usize, usize)| (wires[wire][at], wires[wire][at + 1]);
     let boxes: Vec<(f64, f64, f64, f64)> = pieces
         .iter()
-        .map(|(_, a, b)| (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1)))
+        .map(|piece| {
+            let (a, b) = ends(piece);
+            (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1))
+        })
         .collect();
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     order.sort_by(|&left, &right| boxes[left].0.partial_cmp(&boxes[right].0).unwrap());
+    // The bend at the end of `piece` crosses `other` when that point lies
+    // inside `other` and the wire's points on either side of the bend sit on
+    // opposite sides of it.
+    let bends_across = |piece: &(usize, usize), other: &(usize, usize)| {
+        let (wire, at) = *piece;
+        if at + 2 >= wires[wire].len() {
+            return false;
+        }
+        let (c, d) = ends(other);
+        let bend = wires[wire][at + 1];
+        if !inside(bend, c, d) {
+            return false;
+        }
+        turn(c, d, wires[wire][at]) * turn(c, d, wires[wire][at + 2]) < -1e-6
+    };
     let mut count = 0;
     for (place, &left) in order.iter().enumerate() {
         for &right in &order[place + 1..] {
@@ -327,17 +705,31 @@ fn crossings(laid: &Layout) -> usize {
             {
                 continue;
             }
-            if proper_cross(
-                pieces[left].1,
-                pieces[left].2,
-                pieces[right].1,
-                pieces[right].2,
-            ) {
+            let (a, b) = ends(&pieces[left]);
+            let (c, d) = ends(&pieces[right]);
+            if proper_cross(a, b, c, d)
+                || bends_across(&pieces[left], &pieces[right])
+                || bends_across(&pieces[right], &pieces[left])
+            {
                 count += 1;
             }
         }
     }
     count
+}
+
+fn turn(p: (f64, f64), q: (f64, f64), r: (f64, f64)) -> f64 {
+    (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+}
+
+/// Whether `p` lies on the piece from `a` to `b`, short of both of its ends.
+fn inside(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    if length < 1e-9 || turn(a, b, p).abs() > 1e-6 * length.max(1.0) {
+        return false;
+    }
+    let along = ((p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1)) / length;
+    along > 1e-6 && along < length - 1e-6
 }
 
 /// Total length of the wires, each arc counted as its chord.
@@ -354,9 +746,6 @@ fn wire_length(laid: &Layout) -> f64 {
 }
 
 fn proper_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    let turn = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-    };
     let tiny = 1e-6;
     turn(c, d, a) * turn(c, d, b) < -tiny && turn(a, b, c) * turn(a, b, d) < -tiny
 }
@@ -365,7 +754,8 @@ fn proper_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> b
 ///
 /// Nodes and edges use `id`, `width`, `height`, `source`, and `target`.
 /// Options use `nodeGap`, `laneGap`, `edgeGap`, `nodeRadius`, `bendRadius`,
-/// `sweeps`, and `direction` (`"LR"`, `"TB"`, `"RL"`, or `"BT"`). Missing options keep their defaults. The `wasm` feature exports
+/// `sweeps`, `direction` (`"LR"`, `"TB"`, `"RL"`, or `"BT"`), and `search`.
+/// Missing options keep their defaults. The `wasm` feature exports
 /// this function to the browser.
 pub fn layout_json(spec: &str) -> Result<String, Error> {
     let spec: Spec = serde_json::from_str(spec).map_err(|err| Error::Spec(err.to_string()))?;

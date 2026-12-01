@@ -59,7 +59,7 @@ function remember(key, value) {
 }
 
 function stored(body) {
-  const key = "nodelinkviz-layout-v2:" + JSON.stringify(body);
+  const key = "nodelinkviz-layout-v3:" + JSON.stringify(body);
   try {
     const hit = localStorage.getItem(key);
     if (hit) return hit;

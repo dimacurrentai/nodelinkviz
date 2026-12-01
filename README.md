@@ -8,6 +8,7 @@ You give it cards, each with an id and a size, and arrows from one card to anoth
 
 - **Lanes.** Cards sit in lanes that run left to right, or in rows with `direction: "TB"`. Each card keeps its own size. A card goes one lane past its longest incoming path, after the edges that close a cycle are set aside.
 - **Order.** Barycenter sweeps order the cards in each lane. The lanes are then placed twice: stacked on their middles, and with each card moved onto the middle card it points at, so a tree fans out from its root. The placement whose wires cross less wins, then the one with less wire.
+- **Search.** On a chart of at most 40 cards, the layout also tries other orders of each lane and other gaps for the wires that skip a lane, and routes every plan it tries. When the combinations are few it tries them all; otherwise it climbs from the best plan by single swaps and moves. The kept drawing has the fewest wire pieces through a card, then the fewest crossings, then the fewest bends, then the least wire, and a tie keeps the barycenter order. The number of plans shrinks as the chart grows, so a 40-card chart still lays out in well under a second.
 - **Sides.** A lane that sends arrows onward is flush on the right, and the last lane is flush on the left, so arrows leave and arrive on straight edges. One arrow on a side sits on its midline; several spread evenly around it, in the order of the cards they run toward. A card shifts up or down, short of its neighbors, when that makes a wire horizontal.
 - **Gutters.** Between two lanes, the vertical runs take the left-to-right order with the fewest crossings that a local search finds. Close bends nest around one center, and a wider gap shares one spine clear of the card's rounded corner.
 - **Skipped lanes.** A wire that skips a lane passes through the gap nearest its target. Where it already runs outside every card, it keeps one straight channel.
@@ -37,6 +38,7 @@ let laid = layout(&nodes, &edges, &Options::default()).unwrap();
 | `bend_radius` | 14 | wire bend radius |
 | `sweeps` | 4 | barycenter passes |
 | `direction` | `LR` | `LR`, `TB` (or `UD`), `RL`, or `BT`, as Graphviz `rankdir` names them |
+| `search` | `true` | try other arrangements on a chart of at most 40 cards |
 
 `TB` is the `LR` layout of the same cards with width and height swapped, turned on its side: lanes become rows, and arrows leave the bottom and enter the top. `RL` and `BT` are mirror images.
 

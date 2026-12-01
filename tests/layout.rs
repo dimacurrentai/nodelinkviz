@@ -497,6 +497,9 @@ fn bends_a_bundle_around_one_center() {
         edge_gap: 14.0,
         node_radius: 6.0,
         bend_radius: 12.0,
+        // The barycenter order keeps s0 and s1 far from t, so their wires
+        // have to turn as a bundle. A search would move them next to t.
+        search: false,
         ..Options::default()
     };
     let nodes = vec![
@@ -1088,4 +1091,130 @@ fn on_border(card: &nodelinkviz::PlacedNode, point: &Point) -> bool {
     let within_x = point.x >= card.x - EPS && point.x <= card.x + card.width + EPS;
     let within_y = point.y >= card.y - EPS && point.y <= card.y + card.height + EPS;
     within_x && within_y && (on_x || on_y)
+}
+
+/// Two cards in the middle row each point at both cards in the row below, so
+/// one crossing there cannot be avoided. A wire from the top skips the middle
+/// row. Passing between the two middle cards crosses a second time; the
+/// search finds a plan with only the one crossing.
+#[test]
+fn searches_for_the_arrangement_with_the_fewest_crossings() {
+    let nodes = vec![
+        node("main", 245.0, 60.0),
+        node("config", 220.0, 60.0),
+        node("monitor", 260.0, 60.0),
+        node("check", 172.0, 60.0),
+        node("notify", 215.0, 60.0),
+        node("targets", 193.0, 60.0),
+        node("webhook", 185.0, 60.0),
+    ];
+    let edges = vec![
+        edge("main-config", "main", "config"),
+        edge("main-monitor", "main", "monitor"),
+        edge("main-notify", "main", "notify"),
+        edge("config-check", "config", "check"),
+        edge("config-notify", "config", "notify"),
+        edge("monitor-check", "monitor", "check"),
+        edge("monitor-notify", "monitor", "notify"),
+        edge("check-targets", "check", "targets"),
+        edge("notify-webhook", "notify", "webhook"),
+    ];
+    let options = Options {
+        direction: Direction::TopBottom,
+        ..Options::default()
+    };
+    let searched = layout(&nodes, &edges, &options).unwrap();
+    let kept = layout(
+        &nodes,
+        &edges,
+        &Options {
+            search: false,
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(wire_crossings(&kept), 2);
+    assert_eq!(wire_crossings(&searched), 1);
+    assert_clear_round_routes(&searched);
+    assert_eq!(layout(&nodes, &edges, &options).unwrap(), searched);
+}
+
+/// Crossings between wires, with each arc cut into short chords. A wire that
+/// runs through another wire's bend counts: the bend point lies inside a piece
+/// of the other wire, and the bending wire's neighbors sit on both sides.
+fn wire_crossings(laid: &Layout) -> usize {
+    let wires: Vec<Vec<Point>> = laid.edges.iter().map(sampled).collect();
+    let mut count = 0;
+    for (index, left) in wires.iter().enumerate() {
+        for right in &wires[index + 1..] {
+            for a in left.windows(2) {
+                for c in right.windows(2) {
+                    if proper_cross(a[0], a[1], c[0], c[1]) {
+                        count += 1;
+                    }
+                }
+            }
+            for (one, other) in [(left, right), (right, left)] {
+                for bend in one.windows(3) {
+                    let through = other.windows(2).any(|piece| {
+                        lies_inside(bend[1], piece[0], piece[1])
+                            && side(piece[0], piece[1], bend[0]) * side(piece[0], piece[1], bend[2])
+                                < -1e-6
+                    });
+                    if through {
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    count
+}
+
+fn sampled(edge: &nodelinkviz::PlacedEdge) -> Vec<Point> {
+    let mut points: Vec<Point> = Vec::new();
+    for segment in &edge.segments {
+        match *segment {
+            Segment::Line { x, y } => points.push(Point { x, y }),
+            Segment::Arc {
+                x,
+                y,
+                cx,
+                cy,
+                radius,
+                clockwise,
+            } => {
+                let start = *points.last().expect("an arc needs a start");
+                let from = (start.y - cy).atan2(start.x - cx);
+                let mut sweep = (y - cy).atan2(x - cx) - from;
+                if clockwise && sweep < 0.0 {
+                    sweep += std::f64::consts::TAU;
+                } else if !clockwise && sweep > 0.0 {
+                    sweep -= std::f64::consts::TAU;
+                }
+                for step in 1..8 {
+                    let angle = from + sweep * step as f64 / 8.0;
+                    points.push(Point {
+                        x: cx + radius * angle.cos(),
+                        y: cy + radius * angle.sin(),
+                    });
+                }
+                points.push(Point { x, y });
+            }
+        }
+    }
+    points
+}
+
+fn side(a: Point, b: Point, p: Point) -> f64 {
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+fn lies_inside(p: Point, a: Point, b: Point) -> bool {
+    let length = (b.x - a.x).hypot(b.y - a.y);
+    if length < 1e-9 || side(a, b, p).abs() > 1e-6 * length.max(1.0) {
+        return false;
+    }
+    let along = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / length;
+    along > 1e-6 && along < length - 1e-6
 }

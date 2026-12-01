@@ -20,6 +20,9 @@ pub struct Vertex {
     pub h: f64,
     /// Corner radius of a real card. Spacers are zero.
     pub radius: f64,
+    /// For a spacer, the gap it must sit in: the number of cards in its lane
+    /// above it. `None` lets it take the gap nearest its target.
+    pub gap: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -42,12 +45,34 @@ pub struct Drawing {
     pub lane_right: Vec<f64>,
 }
 
-pub fn arrange(
-    nodes: &[Node],
-    ends: &[(usize, usize)],
-    options: &Options,
-    balanced: bool,
-) -> Drawing {
+/// The cards, the spacers, and the links between them, before any order or
+/// coordinates.
+#[derive(Clone)]
+pub struct Graph {
+    pub vertices: Vec<Vertex>,
+    pub real: Vec<usize>,
+    pub links: Vec<Link>,
+    pub backward: Vec<usize>,
+    pub same_layer: Vec<usize>,
+    pub loops: Vec<usize>,
+    pub ends: Vec<(usize, usize)>,
+}
+
+impl Graph {
+    pub fn layer_count(&self) -> usize {
+        self.vertices
+            .iter()
+            .map(|vertex| vertex.layer + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn is_spacer(&self, vertex: usize) -> bool {
+        self.vertices[vertex].node.is_none()
+    }
+}
+
+pub fn build(nodes: &[Node], ends: &[(usize, usize)], options: &Options) -> Graph {
     let reversed = feedback_arcs(nodes.len(), ends);
     let forward: Vec<(usize, usize, usize)> = ends
         .iter()
@@ -69,6 +94,7 @@ pub fn arrange(
             w: node.width,
             h: node.height,
             radius: card_radius(node.width, node.height, options.node_radius),
+            gap: None,
         });
     }
 
@@ -93,6 +119,7 @@ pub fn arrange(
                     w: 0.0,
                     h: 0.0,
                     radius: 0.0,
+                    gap: None,
                 });
                 links.push(Link {
                     edge,
@@ -113,11 +140,7 @@ pub fn arrange(
         }
     }
 
-    let mut order = initial_order(&vertices);
-    sweep(&mut order, &links, options.sweeps);
-    let (lane_left, lane_right) = place(&mut vertices, &order, &links, options, balanced);
-
-    Drawing {
+    Graph {
         vertices,
         real,
         links,
@@ -125,6 +148,55 @@ pub fn arrange(
         same_layer,
         loops,
         ends: ends.to_vec(),
+    }
+}
+
+/// Each lane's cards and spacers, ordered by barycenter sweeps.
+pub fn barycenter(graph: &Graph, sweeps: u32) -> Vec<Vec<usize>> {
+    let mut order = initial_order(&graph.vertices);
+    sweep(&mut order, &graph.links, sweeps);
+    order
+}
+
+/// Coordinates for every card and spacer. `order` gives each lane's cards from
+/// the top. A spacer sits in the gap its `gap` names, or else in the gap
+/// nearest its target.
+pub fn arrange(
+    graph: &Graph,
+    order: &[Vec<usize>],
+    gaps: &[Option<usize>],
+    options: &Options,
+    balanced: bool,
+) -> Drawing {
+    let mut vertices = graph.vertices.clone();
+    for (vertex, gap) in vertices.iter_mut().zip(gaps) {
+        vertex.gap = *gap;
+    }
+    // Every spacer belongs to its lane too, whether or not `order` lists it.
+    let mut lanes: Vec<Vec<usize>> = order
+        .iter()
+        .map(|lane| {
+            lane.iter()
+                .copied()
+                .filter(|&vertex| !graph.is_spacer(vertex))
+                .collect()
+        })
+        .collect();
+    lanes.resize(graph.layer_count(), Vec::new());
+    for (index, vertex) in vertices.iter().enumerate() {
+        if vertex.node.is_none() {
+            lanes[vertex.layer].push(index);
+        }
+    }
+    let (lane_left, lane_right) = place(&mut vertices, &lanes, &graph.links, options, balanced);
+    Drawing {
+        vertices,
+        real: graph.real.clone(),
+        links: graph.links.clone(),
+        backward: graph.backward.clone(),
+        same_layer: graph.same_layer.clone(),
+        loops: graph.loops.clone(),
+        ends: graph.ends.clone(),
         lane_left,
         lane_right,
     }
@@ -539,8 +611,11 @@ pub(crate) fn seat_spacers(
         cards.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap());
         let gaps = gap_list(&cards);
         let mut chosen = vec![0usize; group.len()];
-        for (place, &(_, target, source)) in group.iter().enumerate() {
-            chosen[place] = best_gap(target, source, &gaps);
+        for (place, &(vertex, target, source)) in group.iter().enumerate() {
+            chosen[place] = match vertices[vertex].gap {
+                Some(gap) => gap.min(gaps.len() - 1),
+                None => best_gap(target, source, &gaps),
+            };
         }
         for (gap_index, &(lo, hi)) in gaps.iter().enumerate() {
             let mut members = Vec::new();
